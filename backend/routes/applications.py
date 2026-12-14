@@ -97,9 +97,6 @@ def apply_for_job():
         if file and file.filename and allowed_file(file.filename):
             ext       = file.filename.rsplit('.', 1)[1].lower()
             safe_name = f"resume_{user_id}_{job_id}_{uuid.uuid4().hex[:8]}.{ext}"
-            upload_dir = current_app.config.get('UPLOAD_FOLDER', 'uploads')
-            os.makedirs(upload_dir, exist_ok=True)
-            file.save(os.path.join(upload_dir, safe_name))
             resume_filename = file.filename
             resume_path     = safe_name
         elif file and file.filename:
@@ -120,13 +117,16 @@ def apply_for_job():
         if existing:
             return jsonify({'error': 'You have already applied for this job'}), 409
 
-        conn.execute("""
+        result = conn.execute("""
             INSERT INTO applications
                 (job_id, seeker_id, name, email, phone, linkedin, portfolio,
                  experience, cover_letter, resume_filename, resume_path)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            RETURNING id
         """, (job_id, user_id, name, email, phone, linkedin, portfolio,
               experience, cover_letter, resume_filename, resume_path))
+        if resume_path:
+            conn.execute("INSERT INTO resumes VALUES (%s, %s)", (result.fetchone()["id"], file.read()))
         conn.commit()
 
         return jsonify({
@@ -292,11 +292,14 @@ def download_resume(filename):
             if not job:
                 return jsonify({'error': 'Unauthorized'}), 403
 
-        upload_dir = current_app.config.get('UPLOAD_FOLDER', 'uploads')
-        return send_from_directory(
-            upload_dir, filename,
-            as_attachment=True,
-            download_name=app.get('resume_filename') or filename
-        )
+        from io import BytesIO
+        from flask import send_file
+        row = conn.execute("SELECT content FROM resumes WHERE application_id=%s", (app["id"],)).fetchone()
+        if not row:
+            return jsonify(error="Resume not found"), 404
+        response = send_file(BytesIO(row["content"]), as_attachment=True,
+                             download_name=app["resume_filename"] or filename)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
     finally:
         conn.close()
