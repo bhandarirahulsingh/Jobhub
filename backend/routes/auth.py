@@ -28,7 +28,7 @@ from otp_utils import generate_otp, store_otp, verify_otp, mark_otp_used
 from email_utils import send_otp_email, send_2fa_enabled_email
 
 import datetime
-import random
+import secrets
 import string
 from flask_mail import Message
 from extensions import mail
@@ -96,39 +96,16 @@ def send_otp():
         if existing:
             return jsonify({'error': 'Email already registered. Please login.'}), 409
 
-        # Generate 6-digit OTP
-        otp_code = ''.join(random.choices(string.digits, k=6))
-        
-        # Store OTP temporarily with 5 min expiry
-        expiry_time = datetime.datetime.utcnow() + datetime.timedelta(minutes=5)
-        OTP_STORE[email] = {
-            'otp': otp_code,
-            'expires_at': expiry_time
-        }
-
-        # Send OTP via Flask-Mail
-        try:
-            msg = Message(
-                subject='Your JobHub Verification Code',
-                recipients=[email],
-                body=f"Hi {name},\n\nYour JobHub verification code is: {otp_code}\n\nThis code expires in 5 minutes.\n\nBest regards,\nJobHub Team"
-            )
-            mail.send(msg)
-            email_sent = True
-        except Exception as e:
-            print(f"[EMAIL ERROR] {e}")
-            email_sent = False
-
-        response = {
-            'message': 'Verification code sent to your email. Please verify to complete registration.',
-            'requires_otp': True,
-            'email': email,
-        }
-        if not email_sent:
-            # Development mode: show OTP in response when SMTP not configured
-            response['dev_otp'] = otp_code
-            response['warning'] = 'Email not configured or failed to send. OTP shown for development only.'
-
+        otp_code = str(secrets.randbelow(1000000)).zfill(6)
+        now = datetime.datetime.utcnow()
+        if email in OTP_STORE and OTP_STORE[email]["retry"] > now:
+            return jsonify(error="Please wait a minute before retrying"), 429
+        if not send_otp_email(email, name, otp_code):
+            return jsonify(error="Verification email unavailable. Please try later."), 503
+        OTP_STORE[email] = dict(otp=otp_code, expires_at=now+datetime.timedelta(minutes=5),
+                                retry=now+datetime.timedelta(minutes=1), attempts=0,
+                                name=name, password=hash_password(password), role=role)
+        response = dict(message="Check your email for the code", requires_otp=True, email=email)
         return jsonify(response), 200
 
     finally:
@@ -164,6 +141,9 @@ def verify_otp_endpoint():
 
     # Verify OTP value
     if stored_data['otp'] != otp:
+        stored_data['attempts'] += 1
+        if stored_data['attempts'] >= 3:
+            del OTP_STORE[email]
         return jsonify({'error': 'Invalid verification code'}), 401
 
     # OTP is valid, store user in DB
@@ -171,7 +151,7 @@ def verify_otp_endpoint():
     try:
         conn.execute(
             'INSERT INTO users (name, email, password, role) VALUES (%s, %s, %s, %s)',
-            (name, email, hash_password(password), role)
+            (stored_data['name'], email, stored_data['password'], stored_data['role'])
         )
         conn.commit()
 
@@ -361,6 +341,8 @@ def enable_2fa():
         user = conn.execute('SELECT * FROM users WHERE id = %s', (user_id,)).fetchone()
         if not user:
             return jsonify({'error': 'User not found'}), 404
+        if not os.environ.get("ENABLE_2FA"):
+            return jsonify(error="Two-factor enrollment unavailable"), 503
         if user.get('two_factor_enabled'):
             return jsonify({'error': '2FA is already enabled on your account'}), 409
 
@@ -369,11 +351,7 @@ def enable_2fa():
             return jsonify({'error': 'Failed to generate OTP'}), 500
 
         if not send_otp_email(user['email'], user['name'], otp_code):
-            return jsonify({
-                'message': 'OTP generated (email not configured)',
-                'otp':     otp_code,
-                'warning': 'Email not configured. OTP shown for testing.',
-            }), 200
+            return jsonify(error="Email delivery unavailable"), 503
 
         return jsonify({'message': 'OTP sent to your email', 'email': user['email']}), 200
     finally:
@@ -391,6 +369,8 @@ def verify_and_enable_2fa():
     if not otp:
         return jsonify({'error': 'OTP is required'}), 422
 
+    if not os.environ.get("ENABLE_2FA"):
+        return jsonify(error="Two-factor enrollment unavailable"), 503
     result = verify_otp(user_id, otp)
     if not result['valid']:
         return jsonify({'error': result['message']}), 401
@@ -485,11 +465,7 @@ def resend_otp():
             return jsonify({'error': 'Failed to generate OTP'}), 500
 
         if not send_otp_email(user['email'], user['name'], otp_code):
-            return jsonify({
-                'message': 'OTP generated (email not configured)',
-                'otp':     otp_code,
-                'warning': 'Email not configured. OTP shown for testing.',
-            }), 200
+            return jsonify(error="Email delivery unavailable"), 503
 
         return jsonify({'message': 'OTP resent to your email', 'email': user['email']}), 200
     finally:
