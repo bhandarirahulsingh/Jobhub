@@ -27,7 +27,7 @@ def create_app():
     )
 
     # ── CONFIG ────────────────────────────────────────────────────────
-    app.config['SECRET_KEY']         = os.environ.get('SECRET_KEY', 'dev_secret_change_me')
+    app.config['SECRET_KEY']         = os.environ['JWT_SECRET_KEY']
     app.config['JWT_SECRET_KEY']     = os.environ.get('JWT_SECRET_KEY', 'jwt_secret_change_me')
     app.config['UPLOAD_FOLDER']      = os.path.join(os.path.dirname(__file__), 'uploads')
     app.config['MAX_CONTENT_LENGTH'] = int(os.environ.get('MAX_CONTENT_LENGTH', 5 * 1024 * 1024))
@@ -45,25 +45,6 @@ def create_app():
     mail.init_app(app)
 
     os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
-
-    # ── CORS (manual, no flask-cors needed) ───────────────────────────
-    @app.after_request
-    def add_cors_headers(response):
-        origin = request.headers.get('Origin', '*')
-        response.headers['Access-Control-Allow-Origin']  = origin
-        response.headers['Access-Control-Allow-Methods'] = 'GET,POST,PUT,DELETE,OPTIONS,PATCH'
-        response.headers['Access-Control-Allow-Headers'] = 'Content-Type,Authorization,X-Requested-With'
-        response.headers['Access-Control-Allow-Credentials'] = 'true'
-        response.headers['Access-Control-Max-Age'] = '3600'
-        return response
-
-    @app.before_request
-    def handle_preflight():
-        if request.method == 'OPTIONS':
-            from flask import make_response
-            resp = make_response()
-            resp.status_code = 200
-            return resp
 
     # ── REGISTER BLUEPRINTS ───────────────────────────────────────────
     from routes.auth         import auth_bp
@@ -92,13 +73,15 @@ def create_app():
         }), 200
 
     # ── FRONTEND STATIC ROUTES ────────────────────────────────────────
-    # Serve uploads (avatars, resumes, etc)
-    @app.route('/uploads/<filename>')
-    def serve_upload(filename):
-        uploads_dir = app.config['UPLOAD_FOLDER']
-        return send_from_directory(uploads_dir, filename)
+    @app.get("/uploads/avatar_<int:uid>.jpg")
+    def avatar(uid):
+        from database import get_db
+        with get_db() as conn:
+            row = conn.execute("SELECT content FROM avatars WHERE user_id=%s", (uid,)).fetchone()
+        if not row:
+            return "", 404
+        return row["content"], 200, {"Content-Type": "image/jpeg"}
 
-    # Serve HTML pages
     @app.route('/')
     def serve_index():
         return send_from_directory(frontend_dir, 'index.html')
@@ -128,13 +111,15 @@ def create_app():
 
     @app.errorhandler(500)
     def internal_error(e):
-        return jsonify({'error': 'Internal server error', 'detail': str(e)}), 500
+        return jsonify({'error': 'Internal server error'}), 500
 
     return app
 
 
 # ── MAIN ──────────────────────────────────────────────────────────────
 app = create_app()
+if os.environ.get("RENDER") == "true":
+    init_db()
 
 if __name__ == '__main__':
     print("=" * 55)
@@ -146,7 +131,7 @@ if __name__ == '__main__':
     init_db()
 
     port = int(os.environ.get('PORT', 5000))
-    debug = os.environ.get('FLASK_DEBUG', 'True').lower() == 'true'
+    debug = os.environ.get('FLASK_DEBUG', 'False').lower() == 'true'
 
     print(f"[*] Frontend dir: {app.config['FRONTEND_DIR']}")
     print(f"[*] Upload dir:   {app.config['UPLOAD_FOLDER']}")
