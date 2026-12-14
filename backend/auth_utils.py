@@ -4,25 +4,24 @@ JWT token generation/verification and password hashing using stdlib only.
 """
 
 import jwt
-import hashlib
+from werkzeug.security import generate_password_hash, check_password_hash
 import os
 import datetime
 from functools import wraps
 from flask import request, jsonify
 
-JWT_SECRET  = os.environ.get('JWT_SECRET_KEY', 'jwt_jobhub_secret_2026')
+JWT_SECRET  = os.environ['JWT_SECRET_KEY']
 JWT_ALGO    = 'HS256'
 JWT_EXPIRES = 24  # hours
 
 
 # ── PASSWORD ──────────────────────────────────────────────────────────
 def hash_password(plain: str) -> str:
-    """SHA-256 hash of password. In production use bcrypt."""
-    return hashlib.sha256(plain.encode('utf-8')).hexdigest()
+    return generate_password_hash(plain)
 
 
 def check_password(plain: str, hashed: str) -> bool:
-    return hash_password(plain) == hashed
+    return check_password_hash(hashed, plain)
 
 
 # ── JWT ───────────────────────────────────────────────────────────────
@@ -217,13 +216,11 @@ def save_avatar_file(file, user_id):
         
         # Generate filename
         filename = f"avatar_{user_id}.jpg"
-        filepath = os.path.join(upload_dir, filename)
-        
-        # Save as JPEG
-        img.save(filepath, 'JPEG', quality=85, optimize=True)
-        
-        # Return URL path (relative to uploads)
+        from database import get_db
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, "JPEG", quality=85, optimize=True)
+        with get_db() as db:
+            db.execute("INSERT INTO avatars VALUES (%s,%s) ON CONFLICT (user_id) DO UPDATE SET content=excluded.content", (user_id,buf.getvalue()))
         return f"/uploads/{filename}"
-    
     except Exception as e:
         raise ValueError(f'Invalid image file: {str(e)}')
