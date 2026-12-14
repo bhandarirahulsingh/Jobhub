@@ -70,11 +70,11 @@ def get_jobs():
     params     = []
 
     if q:
-        conditions.append('(title LIKE %s OR company LIKE %s OR skills LIKE %s)')
+        conditions.append('(title ILIKE %s OR company ILIKE %s OR skills ILIKE %s)')
         like = f'%{q}%'
         params += [like, like, like]
     if location:
-        conditions.append('location LIKE %s')
+        conditions.append('location ILIKE %s')
         params.append(f'%{location}%')
     if category:
         conditions.append('category = %s')
@@ -93,9 +93,9 @@ def get_jobs():
 
     # Salary sort: MySQL uses DECIMAL (not SQLite's REAL)
     if sort == 'salary-high':
-        order = "ORDER BY CAST(REPLACE(REPLACE(salary, '₹', ''), ' LPA', '') AS DECIMAL(10,2)) DESC"
+        order = "ORDER BY substring(replace(salary, ',', '') from '[0-9]+[.]?[0-9]*')::numeric DESC"
     elif sort == 'salary-low':
-        order = "ORDER BY CAST(REPLACE(REPLACE(salary, '₹', ''), ' LPA', '') AS DECIMAL(10,2)) ASC"
+        order = "ORDER BY substring(replace(salary, ',', '') from '[0-9]+[.]?[0-9]*')::numeric ASC"
     else:
         order = "ORDER BY created_at DESC"
 
@@ -180,18 +180,18 @@ def create_job():
 
     conn = get_db()
     try:
-        conn.execute("""
+        new_id = conn.execute("""
             INSERT INTO jobs
                 (recruiter_id, title, company, location, salary, job_type,
                  category, experience, work_mode, description,
                  responsibilities, requirements, skills, logo_url)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            RETURNING id
         """, (user_id, title, company, location, salary, job_type, category,
               experience, work_mode, description, responsibilities, requirements,
-              skills, logo_url))
+              skills, logo_url)).fetchone()["id"]
         conn.commit()
 
-        new_id = conn.lastrowid
         job    = conn.execute('SELECT * FROM jobs WHERE id = %s', (new_id,)).fetchone()
         return jsonify({'message': 'Job posted successfully', 'job': job_to_dict(job)}), 201
     finally:
